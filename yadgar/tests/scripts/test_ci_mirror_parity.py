@@ -97,6 +97,44 @@ KNOWN_DRIFT_NEEDS: dict[tuple[str, str], tuple[list[str], list[str]]] = {
     ),
 }
 
+# ── INTENDED drift (adjudicated, not pending) ─────────────────────────────────
+# Unlike KNOWN_DRIFT_NEEDS (debt awaiting adjudication), these divergences are
+# DECIDED: the mirrors are meant to differ here. Each entry pins the exact
+# values on both sides, so any further change to either mirror fails as stale.
+#
+# ci-release: PR #94 (ADR-1388) builds GitHub release images per arch on hosted
+# runners and adds a `merge-images` manifest job; Forgejo keeps Docker Build
+# Cloud on purpose, so it has no `merge-images` and no build_matrix guard.
+INTENDED_DRIFT_REASON_CI_RELEASE = (
+    "PR #94 / ADR-1388: GitHub builds release images per arch on hosted runners "
+    "and merges them in merge-images; Forgejo intentionally stays on Docker Build Cloud."
+)
+
+# (workflow) -> (jobs only in .github, jobs only in .forgejo)
+INTENDED_DRIFT_JOB_KEYS: dict[str, tuple[set[str], set[str]]] = {
+    "ci-release": ({"merge-images"}, set()),
+}
+
+# (workflow, job) -> (.github needs, .forgejo needs)
+INTENDED_DRIFT_NEEDS: dict[tuple[str, str], tuple[list[str], list[str]]] = {
+    ("ci-release", "tag-and-release"): (
+        ["changes", "publish-pypi", "build-images", "merge-images"],
+        ["changes", "publish-pypi", "build-images"],
+    ),
+}
+
+# (workflow, job, attr) -> (.github value, .forgejo value)
+INTENDED_DRIFT_CONDITIONS: dict[tuple[str, str, str], tuple[object, object]] = {
+    ("ci-release", "build-images", "if"): (
+        "needs.changes.outputs.release == 'true' && needs.changes.outputs.build_matrix != '[]'",
+        "needs.changes.outputs.release == 'true'",
+    ),
+    ("ci-release", "tag-and-release", "if"): (
+        "${{ !cancelled() && !failure() && needs.changes.outputs.release == 'true' }}",
+        "needs.changes.outputs.release == 'true'",
+    ),
+}
+
 # `validate.on.pull_request.types`: the GitHub mirror carries a documented
 # 2026-07-27 fix (narrowed to `[opened, synchronize]` after `reopened`/`edited`
 # caused duplicate runs) that the Forgejo mirror never received. Recorded for
@@ -137,6 +175,15 @@ class TestMirrorParity:
     def test_job_keys_match(self, name):
         """A job present in one mirror only is the exact silent-no-op failure mode."""
         gh, fj = set(_jobs("github", name)), set(_jobs("forgejo", name))
+        if name in INTENDED_DRIFT_JOB_KEYS:
+            exp_g, exp_f = INTENDED_DRIFT_JOB_KEYS[name]
+            assert (gh - fj, fj - gh) == (exp_g, exp_f), (
+                f"{name}: intended job-key drift entry is stale — the mirrors changed.\n"
+                f"  only in .github  now: {sorted(gh - fj)}\n"
+                f"  only in .forgejo now: {sorted(fj - gh)}\n"
+                f"Recorded reason: {INTENDED_DRIFT_REASON_CI_RELEASE}"
+            )
+            return
         assert gh == fj, (
             f"{name}: job keys diverge between CI mirrors.\n"
             f"  only in .github  : {sorted(gh - fj)}\n"
@@ -152,6 +199,14 @@ class TestMirrorParity:
             g, f = gh[job].get("needs"), fj[job].get("needs")
             g = [g] if isinstance(g, str) else g
             f = [f] if isinstance(f, str) else f
+            if (name, job) in INTENDED_DRIFT_NEEDS:
+                exp_g, exp_f = INTENDED_DRIFT_NEEDS[(name, job)]
+                assert g == exp_g and f == exp_f, (
+                    f"{name}.{job}: intended `needs` drift entry is stale.\n"
+                    f"  .github  now: {g}\n  .forgejo now: {f}\n"
+                    f"Recorded reason: {INTENDED_DRIFT_REASON_CI_RELEASE}"
+                )
+                continue
             if (name, job) in KNOWN_DRIFT_NEEDS:
                 exp_g, exp_f = KNOWN_DRIFT_NEEDS[(name, job)]
                 assert g == exp_g and f == exp_f, (
@@ -174,11 +229,31 @@ class TestMirrorParity:
         for job in sorted(set(gh) & set(fj)):
             for attr in ("if", "continue-on-error"):
                 g, f = gh[job].get(attr), fj[job].get(attr)
+                if (name, job, attr) in INTENDED_DRIFT_CONDITIONS:
+                    exp_g, exp_f = INTENDED_DRIFT_CONDITIONS[(name, job, attr)]
+                    assert (g, f) == (exp_g, exp_f), (
+                        f"{name}.{job}: intended `{attr}` drift entry is stale.\n"
+                        f"  .github  now: {g!r}\n  .forgejo now: {f!r}\n"
+                        f"Recorded reason: {INTENDED_DRIFT_REASON_CI_RELEASE}"
+                    )
+                    continue
                 assert g == f, (
                     f"{name}.{job}: `{attr}` diverges between CI mirrors.\n"
                     f"  .github  : {g!r}\n  .forgejo : {f!r}\n"
                     "Both mirrors are canonical — apply the change to both."
                 )
+
+    def test_intended_drift_is_only_the_adjudicated_ci_release_set(self):
+        """Intended drift is a decision record, not an escape hatch."""
+        assert set(INTENDED_DRIFT_JOB_KEYS) == {"ci-release"}
+        assert set(INTENDED_DRIFT_NEEDS) == {("ci-release", "tag-and-release")}
+        assert set(INTENDED_DRIFT_CONDITIONS) == {
+            ("ci-release", "build-images", "if"),
+            ("ci-release", "tag-and-release", "if"),
+        }, (
+            "INTENDED_DRIFT_* grew. Each entry needs a maintainer decision "
+            "(an ADR) — fix the mirrors instead of adding entries here."
+        )
 
     def test_known_drift_list_has_not_grown(self):
         """The allowlist is a debt ledger, not an escape hatch."""
