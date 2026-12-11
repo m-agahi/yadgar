@@ -41,7 +41,7 @@ env:
 jobs:
   # ── Detect whether a release is needed ───────────────────────────────────
   changes:
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     outputs:
       release:  ${{ steps.detect.outputs.release }}
       core:     ${{ steps.detect.outputs.core }}
@@ -62,11 +62,9 @@ jobs:
         # Per-image rebuild detection uses file globs + server.json version fields
         # (same logic as the old ci.yaml changes job).
         #
-        # This job runs bare on the self-hosted runner host (no container:), so
-        # its python3 isn't guaranteed to be the yadgar-ci image's pinned 3.14 —
-        # `tomllib` is stdlib from 3.11+, which the pinned noble runner provides.
-        # tomllib is STDLIB from Python 3.11. The runner is pinned to an LTS
-        # codename >= ubuntu-noble (ADR-0446), i.e. python3.12, so no install
+        # This job runs bare on the GitHub-hosted ubuntu-24.04 (noble) runner
+        # (no container:), so its python3 is the system 3.12, not the yadgar-ci
+        # image's pinned 3.14. tomllib is STDLIB from Python 3.11, so no install
         # is needed — and none is POSSIBLE: noble enforces PEP 668, so a bare
         # `pip install` into the system interpreter dies with
         # `error: externally-managed-environment`. That is what broke this job
@@ -368,7 +366,7 @@ jobs:
   build-wheel:
     needs: changes
     if: needs.changes.outputs.release == 'true'
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/openfantasy/yadgar-ci:${{ vars.YADGAR_VERSION }}
     steps:
@@ -404,7 +402,7 @@ jobs:
     # NOT continue-on-error: this job now carries the clean-venv wheel-install
     # gate (below), the only CI surface that resolves [project.dependencies].
     # A non-blocking gate is not a gate.
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/openfantasy/yadgar-ci:${{ vars.YADGAR_VERSION }}
     steps:
@@ -542,7 +540,7 @@ jobs:
   publish-pypi:
     needs: [changes, build-wheel]
     if: needs.changes.outputs.release == 'true'
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/openfantasy/yadgar-ci:${{ vars.YADGAR_VERSION }}
     steps:
@@ -581,7 +579,7 @@ jobs:
     # build-images / merge-images are skipped when neither image changed; a
     # skipped need must not skip the release, a failed one must.
     if: ${{ !cancelled() && !failure() && needs.changes.outputs.release == 'true' }}
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -589,9 +587,8 @@ jobs:
 
       - name: Get version
         id: get-version
-        # Bare on the self-hosted runner host (no container:). python3 here IS
-        # 3.11+ — the runner is pinned to an LTS codename >= ubuntu-noble
-        # (ADR-0446) — so tomllib is stdlib. Do NOT reintroduce a pip install
+        # Bare on the GitHub-hosted ubuntu-24.04 (noble) runner (no container:).
+        # python3 here is 3.12, so tomllib is stdlib. Do NOT reintroduce a pip install
         # here: noble enforces PEP 668 and a system-wide install hard-fails.
         run: |
           echo "version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")" >> "$GITHUB_OUTPUT"
