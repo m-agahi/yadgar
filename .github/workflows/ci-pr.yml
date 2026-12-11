@@ -184,7 +184,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Trust workspace (container runs as a different UID than checkout)
-        run: git config --global --add safe.directory '*'
+        # --system as well as --global: the test harness points HOME at a temp
+        # dir, which hides the --global entry from tests that shell out to git
+        # (test_check_staged_parses). On the GitHub-hosted runner the workspace
+        # is owned by the host runner user, not the container's root, so git
+        # then refuses the repo as "dubious ownership" (exit 128).
+        run: |
+          git config --global --add safe.directory '*'
+          git config --system --add safe.directory '*'
 
       - name: Cache pip
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -650,6 +657,23 @@ jobs:
         # the same mount, so proving the root is enough.
         run: |
           set -euo pipefail
+          # LAYER 6: pin the container runtime to docker. `_get_runtime()`
+          # (yadgar/core/daemon/runtime.py) probes `podman --version` FIRST and
+          # returns podman when it answers 0. On this runner podman IS on PATH
+          # and answers --version fine, but cannot DO anything — nested rootless
+          # podman fails "cannot re-exec process" (car G5, confirmed live). So
+          # `backend_image_present()` ran `podman image inspect` against a store
+          # that is not the one dind uses, answered no, and phase 3 SKIPped with
+          # "no usable surreal" even though the image was pullable. That is the
+          # presence-not-function trap this job's own header warns about; the
+          # test fixtures probe FUNCTION and pick docker, the vacuum code did not.
+          #
+          # Set BEFORE the dind check, on every runner. The GitHub-hosted
+          # ubuntu-24.04 VM (2026-12-11) has no dind, so the check below exits
+          # early — but podman is on PATH there too, and its store does not hold
+          # the image the previous step pulled or built with docker. With the pin
+          # only on the dind branch, phase 3 SKIPped with "no usable surreal".
+          echo "YADGAR_CONTAINER_RUNTIME=docker" >> "$GITHUB_ENV"
           case "${DOCKER_HOST:-}" in
             tcp://*)
               hostport=${DOCKER_HOST#tcp://}
@@ -684,17 +708,6 @@ jobs:
           echo "workspace is dind-visible at $shared_root; side-build host is $side_host"
           echo "YADGAR_TEST_SHARED_DATA_ROOT=$shared_root" >> "$GITHUB_ENV"
           echo "YADGAR_VACUUM_SIDE_HOST=$side_host" >> "$GITHUB_ENV"
-          # LAYER 6: pin the container runtime to docker. `_get_runtime()`
-          # (yadgar/core/daemon/runtime.py) probes `podman --version` FIRST and
-          # returns podman when it answers 0. On this runner podman IS on PATH
-          # and answers --version fine, but cannot DO anything — nested rootless
-          # podman fails "cannot re-exec process" (car G5, confirmed live). So
-          # `backend_image_present()` ran `podman image inspect` against a store
-          # that is not the one dind uses, answered no, and phase 3 SKIPped with
-          # "no usable surreal" even though the image was pullable. That is the
-          # presence-not-function trap this job's own header warns about; the
-          # test fixtures probe FUNCTION and pick docker, the vacuum code did not.
-          echo "YADGAR_CONTAINER_RUNTIME=docker" >> "$GITHUB_ENV"
 
       - name: Run the vacuum e2e integration suite (task 156 / car A3)
         # yadgar/tests/integration/test_vacuum_e2e.py and
