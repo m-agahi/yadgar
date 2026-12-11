@@ -184,14 +184,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Trust workspace (container runs as a different UID than checkout)
-        # --system as well as --global: the test harness points HOME at a temp
-        # dir, which hides the --global entry from tests that shell out to git
-        # (test_check_staged_parses). On the GitHub-hosted runner the workspace
-        # is owned by the host runner user, not the container's root, so git
-        # then refuses the repo as "dubious ownership" (exit 128).
+        # On the GitHub-hosted runner the workspace directory is owned by the
+        # host runner user (uid 1001), not the container's root, so git calls
+        # the repo "dubious ownership" (exit 128). The --global safe.directory
+        # entry does not reach every git call: the test harness points HOME at
+        # a temp dir, and yadgar's own _resolve_project_root() runs git with
+        # GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM=/dev/null by design (H-10). So
+        # make the container user own the checkout instead.
         run: |
           git config --global --add safe.directory '*'
-          git config --system --add safe.directory '*'
+          chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
 
       - name: Cache pip
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -732,9 +734,18 @@ jobs:
         # writes no quoted marker either). `-n 0` because
         # `live_backend_container` is module-scoped and does docker
         # stop/start; xdist workers would race the same container.
+        #
+        # sudo: the backend container runs as root and writes the SurrealDB
+        # files (e.g. surreal_db/wal) as root into the bind-mounted data dir.
+        # On the GitHub-hosted VM this shell is the unprivileged `runner` user,
+        # so the vacuum's snapshot copytree failed with EACCES. The retired
+        # self-hosted runner ran as root, which hid this. -E keeps the
+        # YADGAR_* env exported above; PATH and HOME are passed explicitly so
+        # root finds the same uv and uv-managed Python 3.14.
         run: |
           set -o pipefail
-          uv run --python 3.14 --extra sql --extra test python -m pytest \
+          sudo -E env "PATH=$PATH" "HOME=$HOME" \
+            uv run --python 3.14 --extra sql --extra test python -m pytest \
             yadgar/tests/integration/test_vacuum_e2e.py \
             yadgar/tests/integration/test_conftest_backend_pin.py \
             -o addopts='-n 0' \
