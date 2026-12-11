@@ -40,7 +40,7 @@ env:
 
 jobs:
   eval:
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     container:
       # yadgar-ci:5.73.0 has SurrealDB + all-MiniLM-L6-v2 baked in — no downloads needed.
       image: docker.io/openfantasy/yadgar-ci:${{ vars.YADGAR_VERSION }}

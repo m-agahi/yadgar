@@ -17,7 +17,7 @@ jobs:
     # yadgar-ci image has Node 22 baked (CAR 8 of the opencode port
     # train) — setup-node@v7 still pins to Node 20 for sdk-js's own
     # version-management contract; node 22 is on PATH via the image.
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: sdk-js
@@ -50,7 +50,7 @@ jobs:
     # Only runs on tag push matching sdk-js/v*
     if: startsWith(github.ref, 'refs/tags/sdk-js/v')
     needs: test
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write

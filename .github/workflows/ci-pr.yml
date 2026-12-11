@@ -25,7 +25,8 @@ on:
   # fired at 03:17 UTC, GitHub's scheduler delivered it up to an hour late,
   # and a ~60-90 min full suite then saturated the machine during working
   # hours — four SurrealDB instances at ~73% CPU each, load average ~5.7,
-  # discovered only because the laptop got slow.
+  # discovered only because the laptop got slow. (Jobs now run on GitHub-hosted
+  # runners — see RUNNERS below — but the baseline stays on demand.)
   #
   # The baseline it produced is genuinely useful for A/B-ing a PR's failures
   # against master, so the capability stays — but it runs when a human asks
@@ -48,56 +49,44 @@ permissions:
 env:
   YADGAR_TEST_SKIP_RUNTIME_CHECK: "1"
 
+# ── RUNNERS ──────────────────────────────────────────────────────────────────
+#
+# Every job runs on a GitHub-hosted `ubuntu-24.04` runner (2026-12-11). The
+# single self-hosted runner (gh-runner-r1) went offline on 2026-11-25 and every
+# queued job was cancelled after 24h. `runs-on` is a LITERAL, not the old
+# `vars.CI_RUNS_ON` knob: that repo variable still names the dead self-hosted
+# labels, and it overrode any YAML default. The variable is now unused.
+#
+# This repository is PUBLIC, so a hosted ubuntu-24.04 job gets 4 vCPU / 16 GB
+# RAM and no billed minutes. Each job, and each `tests` matrix group, runs in
+# its own VM: no two jobs share RAM any more.
+#
 # ── TUNING KNOBS (Actions repository variables) ──────────────────────────────
 #
-# These are the resource dials. They are repo VARIABLES so that tuning them —
-# after adding a runner, or resizing the box — is a Settings change, not a PR.
-# Every one carries an explicit default equal to today's measured-safe value,
-# so an UNSET variable reproduces current behaviour exactly. None of them may
-# default to "unlimited": an unbounded default is precisely the 2026-07-09 OOM.
+# Every knob carries an explicit default, so an UNSET variable keeps today's
+# behaviour. None of them may default to "unlimited".
 #
-#   CI_RUNS_ON          default ["self-hosted","linux","x64","yadgar"]
-#                       JSON array of runner labels, applied to EVERY job in
-#                       this workflow so one variable moves the whole thing.
 #   CI_MAX_PARALLEL     default 2
-#                       Max concurrent `tests` matrix groups. This IS the
-#                       2026-07-09 OOM protection (ADR-0073's measured ceiling
-#                       of two concurrent heavy legs), moved off the `needs:`
-#                       chain that used to fake it. Raise when runners are added.
+#                       Max concurrent `tests` matrix groups. On the shared
+#                       self-hosted box this was the 2026-07-09 OOM protection
+#                       (ADR-0073). On hosted runners every group has its own
+#                       VM, so the cap only limits throughput; raising it is
+#                       safe for RAM.
 #   CI_PYTEST_WORKERS   default 4
 #                       pytest-xdist `-n` per group. NEVER set this to `auto`:
-#                       /proc/meminfo reports HOST RAM inside the cgroup-limited
-#                       runner, so `auto` spawns a worker per host core and each
-#                       worker carries a SurrealDB child + the embedding model
-#                       (ADR-0070 — this is what exit-137'd the legs).
+#                       each worker carries a SurrealDB child + the embedding
+#                       model (ADR-0070 — this is what exit-137'd the legs).
+#                       4 workers must fit in the hosted runner's 16 GB; lower
+#                       this if a group exits 137.
 #
 # CI_MAX_PARALLEL IS A GITHUB-ONLY KNOB. The Forgejo mirror carries a LITERAL
 # `max-parallel: 2` and must be edited by PR, because act_runner parses that key
 # with a bare strconv.Atoi before evaluating expressions: an expression there is
-# not rejected, it silently falls back to act's default of 4 — double this
-# ceiling, on the only runner that actually runs jobs concurrently. Change both
-# together. See the comment on that job in .forgejo/workflows/ci-pr.yaml.
+# not rejected, it silently falls back to act's default of 4. See the comment
+# on that job in .forgejo/workflows/ci-pr.yaml.
 #
-# WHAT BREAKS IF YOU FLIP CI_RUNS_ON TO A GITHUB-HOSTED RUNNER. The knob exists
-# so the switch is possible; the switch itself is NOT verified, and these are
-# the known landmines rather than an exhaustive list:
-#   1. scripts/test-capped.sh enforces TEST_MEM_MAX via `systemd-run --user
-#      --scope`. It FAILS CLOSED (exit 3) when no user-scope systemd exists
-#      rather than silently running uncapped — so on a hosted runner it refuses
-#      until TEST_ALLOW_UNCAPPED=1 is set explicitly. Note this affects
-#      `make ci-local` only: the jobs below invoke pytest directly and never go
-#      through test-capped.sh, so TEST_MEM_MAX is a LOCAL knob and deliberately
-#      is not a variable here — a `vars.`-backed TEST_MEM_MAX in this file would
-#      read impressively and change nothing.
-#   2. test-engine2-integration runs bare on the host and needs a WORKING
-#      container runtime. Hosted Ubuntu has docker but not podman; car G5's
-#      select_container_runtime() probes function rather than presence, so it
-#      may well work — unverified there.
-#   3. ubuntu-latest is 4 vCPU / 16 GB. The 20G TEST_MEM_MAX default is wrong
-#      for it; set TEST_MEM_MAX=12G alongside the runner switch, and expect
-#      CI_PYTEST_WORKERS=4 to be at or over the line on 4 vCPU.
-#   4. This repository is private, so hosted minutes are BILLED. A full
-#      serialized suite is ~90-115 minutes of runner time per PR.
+# scripts/test-capped.sh (TEST_MEM_MAX via `systemd-run --user --scope`) is used
+# by `make ci-local` only; the jobs below invoke pytest directly.
 
 jobs:
   # ── Test groups (Car J1: module groups, not a fake dependency chain) ─────────
@@ -117,13 +106,11 @@ jobs:
   # `-n auto` reads the HOST /proc/meminfo rather than the cgroup limit and
   # oversubscribes (ADR-0070).
   #
-  # ONE RUNNER TODAY. `gh api repos/m-agahi/yadgar/actions/runners` reports
-  # exactly one self-hosted runner (gh-runner-r1), and a self-hosted runner
-  # takes one job at a time — so on GitHub every group already serialises and
-  # `max-parallel` is inert until a second runner is registered. It is NOT
-  # inert on the Forgejo mirror: that runner's config.yaml carries
-  # `capacity: 2`, so two jobs really do run concurrently there and this cap
-  # is the thing holding the 2026-07-09 ceiling.
+  # HOSTED RUNNERS. Each matrix group runs in its own GitHub-hosted VM, so
+  # `max-parallel` no longer protects shared RAM on GitHub; it only limits
+  # throughput. It is NOT inert on the Forgejo mirror: that runner's
+  # config.yaml carries `capacity: 2`, so two jobs really do run concurrently
+  # there and this cap is the thing holding the 2026-07-09 ceiling.
   #
   # THE GROUPS ARE MODULE-SCOPED WHERE THE TREE ALLOWS IT. Five of the six
   # groups are a real module boundary (the old `fast` job was a bucket of five
@@ -145,7 +132,7 @@ jobs:
   # expected artifact count from it (never a hardcoded number), and
   # scripts/check_ci_local_parity.py pins `make ci-local`'s legs against it.
   tests:
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","linux","x64","yadgar"]') }}
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/openfantasy/yadgar-ci:${{ vars.YADGAR_VERSION }}
     env:
@@ -197,7 +184,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Trust workspace (container runs as a different UID than checkout)
-        run: git config --global --add safe.directory '*'
+        # On the GitHub-hosted runner the workspace directory is owned by the
+        # host runner user (uid 1001), not the container's root, so git calls
+        # the repo "dubious ownership" (exit 128). The --global safe.directory
+        # entry does not reach every git call: the test harness points HOME at
+        # a temp dir, and yadgar's own _resolve_project_root() runs git with
+        # GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM=/dev/null by design (H-10). So
+        # make the container user own the checkout instead.
+        run: |
+          git config --global --add safe.directory '*'
+          chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
 
       - name: Cache pip
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -292,7 +288,7 @@ jobs:
           retention-days: 1
 
   test-perf:
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","linux","x64","yadgar"]') }}
+    runs-on: ubuntu-24.04
     # Serial perf-guard job: runs only @pytest.mark.perf tests without xdist
     # (-n 0 overrides addopts -n 4 while keeping the plugin loaded — avoids
     # "unrecognized arguments: -n" that -p no:xdist triggers against addopts).
@@ -369,13 +365,19 @@ jobs:
   # select_container_runtime`) both probe FUNCTION, not presence, so they
   # correctly fall through to docker.
   #
+  # The paragraph above describes the retired self-hosted runner. On the
+  # GitHub-hosted ubuntu-24.04 VM (2026-12-11) docker runs natively on the
+  # host with no dind sidecar, so DOCKER_HOST is unset and the dind steps
+  # below take their "no namespace split" exit. The function probe still
+  # picks whichever runtime actually starts a container.
+  #
   # A SKIPPED RUN IS NOT A PASS. The fixture calls `pytest.skip` when no
   # WORKING container runtime is found, and a job that skips everything
   # exits 0 and looks green — the same "green means nothing" failure this
   # job is here to end. So a working runtime is asserted up front, and the
   # run is required to have COLLECTED tests and reported zero skips.
   test-engine2-integration:
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","linux","x64","yadgar"]') }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -657,6 +659,23 @@ jobs:
         # the same mount, so proving the root is enough.
         run: |
           set -euo pipefail
+          # LAYER 6: pin the container runtime to docker. `_get_runtime()`
+          # (yadgar/core/daemon/runtime.py) probes `podman --version` FIRST and
+          # returns podman when it answers 0. On this runner podman IS on PATH
+          # and answers --version fine, but cannot DO anything — nested rootless
+          # podman fails "cannot re-exec process" (car G5, confirmed live). So
+          # `backend_image_present()` ran `podman image inspect` against a store
+          # that is not the one dind uses, answered no, and phase 3 SKIPped with
+          # "no usable surreal" even though the image was pullable. That is the
+          # presence-not-function trap this job's own header warns about; the
+          # test fixtures probe FUNCTION and pick docker, the vacuum code did not.
+          #
+          # Set BEFORE the dind check, on every runner. The GitHub-hosted
+          # ubuntu-24.04 VM (2026-12-11) has no dind, so the check below exits
+          # early — but podman is on PATH there too, and its store does not hold
+          # the image the previous step pulled or built with docker. With the pin
+          # only on the dind branch, phase 3 SKIPped with "no usable surreal".
+          echo "YADGAR_CONTAINER_RUNTIME=docker" >> "$GITHUB_ENV"
           case "${DOCKER_HOST:-}" in
             tcp://*)
               hostport=${DOCKER_HOST#tcp://}
@@ -691,17 +710,6 @@ jobs:
           echo "workspace is dind-visible at $shared_root; side-build host is $side_host"
           echo "YADGAR_TEST_SHARED_DATA_ROOT=$shared_root" >> "$GITHUB_ENV"
           echo "YADGAR_VACUUM_SIDE_HOST=$side_host" >> "$GITHUB_ENV"
-          # LAYER 6: pin the container runtime to docker. `_get_runtime()`
-          # (yadgar/core/daemon/runtime.py) probes `podman --version` FIRST and
-          # returns podman when it answers 0. On this runner podman IS on PATH
-          # and answers --version fine, but cannot DO anything — nested rootless
-          # podman fails "cannot re-exec process" (car G5, confirmed live). So
-          # `backend_image_present()` ran `podman image inspect` against a store
-          # that is not the one dind uses, answered no, and phase 3 SKIPped with
-          # "no usable surreal" even though the image was pullable. That is the
-          # presence-not-function trap this job's own header warns about; the
-          # test fixtures probe FUNCTION and pick docker, the vacuum code did not.
-          echo "YADGAR_CONTAINER_RUNTIME=docker" >> "$GITHUB_ENV"
 
       - name: Run the vacuum e2e integration suite (task 156 / car A3)
         # yadgar/tests/integration/test_vacuum_e2e.py and
@@ -726,9 +734,18 @@ jobs:
         # writes no quoted marker either). `-n 0` because
         # `live_backend_container` is module-scoped and does docker
         # stop/start; xdist workers would race the same container.
+        #
+        # sudo: the backend container runs as root and writes the SurrealDB
+        # files (e.g. surreal_db/wal) as root into the bind-mounted data dir.
+        # On the GitHub-hosted VM this shell is the unprivileged `runner` user,
+        # so the vacuum's snapshot copytree failed with EACCES. The retired
+        # self-hosted runner ran as root, which hid this. -E keeps the
+        # YADGAR_* env exported above; PATH and HOME are passed explicitly so
+        # root finds the same uv and uv-managed Python 3.14.
         run: |
           set -o pipefail
-          uv run --python 3.14 --extra sql --extra test python -m pytest \
+          sudo -E env "PATH=$PATH" "HOME=$HOME" \
+            uv run --python 3.14 --extra sql --extra test python -m pytest \
             yadgar/tests/integration/test_vacuum_e2e.py \
             yadgar/tests/integration/test_conftest_backend_pin.py \
             -o addopts='-n 0' \
@@ -770,7 +787,7 @@ jobs:
         run: docker image rm -f "$YADGAR_CI_BUILT_BACKEND_IMAGE"
 
   check-skip-inventory:
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","linux","x64","yadgar"]') }}
+    runs-on: ubuntu-24.04
     # Validates every test group's pytest -rs skip summary WITHOUT re-running
     # any test.  The original Car 1 gate re-ran all four leg paths as a 5th
     # full-suite run: doubled CI wall time, added another OOM-class load to the
@@ -840,7 +857,7 @@ jobs:
         run: python scripts/check_skip_inventory.py --validate-inventory
 
   invariant-checks:
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","linux","x64","yadgar"]') }}
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/openfantasy/yadgar-ci:${{ vars.YADGAR_VERSION }}
     steps:
@@ -939,7 +956,7 @@ jobs:
   # group still lands here as `failure` — the gate does not need to enumerate
   # groups, and therefore cannot go stale when a group is added or removed.
   test-gate:
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","linux","x64","yadgar"]') }}
+    runs-on: ubuntu-24.04
     needs:
       [
         tests,
@@ -985,7 +1002,7 @@ jobs:
           echo "All gated jobs passed."
 
   viz-tests:
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","linux","x64","yadgar"]') }}
+    runs-on: ubuntu-24.04
     # Use yadgar-ci-viz which extends yadgar-ci with Playwright + Chromium pre-baked.
     # Saves ~75s vs inline apt-get install on every run (v5.46.9 CI speedup).
     container:
@@ -1063,7 +1080,7 @@ jobs:
     # skips an unlabeled PR). Referenced by the error string below since v?; the
     # label + this guard were wired 2026-07-14.
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-release') }}
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted","linux","x64","yadgar"]') }}
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/openfantasy/yadgar-ci:${{ vars.YADGAR_VERSION }}
     steps:

@@ -33,7 +33,7 @@ jobs:
     # weights + gitleaks v8.30.1 baked in. So this job only needs to
     # pip install the Python tooling (pre-commit + uv + import-linter)
     # and editable-install yadgar itself.
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/openfantasy/yadgar-ci:${{ vars.YADGAR_VERSION }}
     steps:

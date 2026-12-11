@@ -39,7 +39,7 @@ env:
 jobs:
   perf:
     # TODO: consider a self-hosted/larger runner — this is a heavy load-test job.
-    runs-on: [self-hosted, linux, x64, yadgar]
+    runs-on: ubuntu-24.04
     container:
       image: docker.io/openfantasy/yadgar-ci:${{ vars.YADGAR_VERSION }}
     steps:
